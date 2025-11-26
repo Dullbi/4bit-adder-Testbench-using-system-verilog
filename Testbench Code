@@ -1,0 +1,226 @@
+// Code your testbench here
+// or browse Examples
+////INTERFACE ///////
+
+interface intf (input clk, rst);
+  logic valid;
+  logic [3:0]a;
+  logic[3:0]b;
+  logic[4:0]y;
+endinterface
+
+//TRANSACTION/////////////
+
+class transaction ;
+  rand bit[3:0]a;
+  rand bit[3:0]b;
+  bit[4:0] y;
+  
+  function void display(string name);
+    $display("---------------------[%s]--------------------",name);
+    $display("A: %d|| B: %d|| Y: %d||", a,b,y);
+    $display("----------------------------------------");
+  endfunction
+endclass
+
+//GENERATOR//////
+class generator;
+  rand transaction trans;
+  int repeat_count; //how many repeat generation
+  
+  mailbox gen2driv;
+  event ended;
+  
+  function new  (mailbox gen2driv);
+    this.gen2driv = gen2driv;
+  endfunction
+  
+  task main();
+    repeat(repeat_count) begin
+      trans = new();
+      assert(trans.randomize()) $display("RANDOMIZATION PASS");
+      else $fatal("RANDOMIZATION FAILED");
+      gen2driv.put(trans);
+      trans.display("GENERATOR");
+    end
+    ->ended;
+  endtask
+endclass
+    
+ //DRIVER///
+class driver;
+  int no_transaction;
+  virtual intf vif;
+  
+  mailbox gen2driv;
+  
+  function new (virtual intf vif, mailbox gen2driv);
+    this.vif = vif;
+    this.gen2driv = gen2driv;
+  endfunction
+  
+  task reset ;
+    wait(vif.rst);
+    $display("[DRIVE]--------RESET STARTED");
+    vif.a <=0;
+    vif.b <=0;
+    vif.valid <=0;
+    wait(!vif.rst);
+    $display("[DRIVER] ------------RESET ENDED");
+  endtask
+  
+  task main;
+    forever begin
+      transaction trans;
+      gen2driv.get(trans);
+      @(posedge vif.clk);
+      vif.valid <=1;
+      vif.a <= trans.a;
+      vif.b <= trans.b;
+      @(posedge vif.clk);
+      trans.y <= vif.y;
+      vif.valid <=0;
+      @(posedge vif.clk);
+      trans.display("DRIVER");
+      no_transaction++;
+    end
+  endtask
+endclass
+      
+  ///MONITOR/////
+class monitor;
+  virtual intf vif;
+  mailbox mon2scb;
+  function new(virtual intf vif, mailbox mon2scb);
+    this.vif = vif;
+    this.mon2scb = mon2scb;
+  endfunction
+  
+  task main();
+    forever begin
+      transaction trans;
+      trans = new();
+      @(posedge vif.clk);
+      wait(vif.valid);
+      trans.a = vif.a;
+      trans.b = vif.b;
+      @(posedge vif.clk);
+      trans.y = vif.y;
+      @(posedge vif.clk);
+      mon2scb.put(trans);
+      trans.display("MONITOR");
+    end
+  endtask
+endclass
+      
+//SCOREBOARD////
+class scoreboard;
+  mailbox mon2scb;
+  
+  int no_transaction;
+  function new(mailbox mon2scb);
+    this.mon2scb = mon2scb;
+  endfunction
+  
+  task main();
+    transaction trans;
+    forever begin
+      mon2scb.get(trans);
+      assert (trans.a+trans.b == trans.y) $display("RESULT AS EXPECTED");
+      else $warning("WRONG RESULT");
+      no_transaction++;
+      trans.display("SCOREBOARD");
+    end
+  endtask
+endclass
+
+//ENVIRONMENT////
+class environment;
+  generator gen;
+  driver driv;
+  monitor mon;
+  scoreboard scb;
+  
+  mailbox gen2driv;
+  mailbox mon2scb;
+  
+  virtual intf vif;
+  
+  function new(virtual intf vif);
+    this.vif =vif;
+    gen2driv = new();
+    mon2scb = new();
+    
+    gen = new(gen2driv);
+    driv = new(vif, gen2driv);
+    
+    mon = new(vif, mon2scb);
+    scb = new(mon2scb);
+  endfunction
+  
+  task pre_test();
+    driv.reset();
+  endtask
+  
+  task test();
+    fork
+      gen.main();
+      driv.main();
+      mon.main();
+      scb.main();
+    join_any
+  endtask
+  
+  task post_test();
+    wait(gen.ended.triggered);
+    wait(gen.repeat_count == driv.no_transaction);
+    wait(gen.repeat_count == scb.no_transaction);
+  endtask
+  
+  task run();
+    pre_test();
+    test();
+    post_test();
+    $finish;
+  endtask
+endclass
+  ////TEST/////
+  program test (intf i_intf);
+    environment env;
+    
+    initial begin
+      env = new(i_intf);
+      env.gen.repeat_count =10;
+      env.run();
+    end
+  endprogram
+  
+  //TESTBENCH//
+  
+  module top_tb;
+    bit clk, rst;
+    
+    always #5 clk =  ~clk;
+    
+    initial begin
+      rst =1;
+      #5 rst =0;
+    end
+    
+    intf i_intf (clk,rst);
+    
+    test t1 (i_intf);
+    
+    adder dut (.clk(i_intf.clk),
+               .rst(i_intf.rst),
+               .a(i_intf.a),
+               .b(i_intf.b),
+               .valid(i_intf.valid),
+               .y(i_intf.y));
+    
+    initial begin
+      $dumpfile("EX.vcd");
+      $dumpvars;
+    end
+  endmodule
+    
